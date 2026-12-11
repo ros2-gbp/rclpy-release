@@ -1,3 +1,26 @@
+## rclpy (rolling) - 11.1.0-1
+
+The packages in the `rclpy` repository were released into the `rolling` distro by running `/usr/bin/bloom-release --rosdistro rolling rclpy --override-release-repository-push-url https://github.com/ros2-gbp/rclpy-release.git -y --no-web` on `Fri, 11 Dec 2026 16:27:59 -0000`
+
+The `rclpy` package was released.
+
+Version of package(s) in repository `rclpy`:
+
+- upstream repository: https://github.com/ros2/rclpy.git
+- release repository: https://github.com/ros2-gbp/rclpy-release.git
+- rosdistro version: `11.0.4-1`
+- old version: `11.0.4-1`
+- new version: `11.1.0-1`
+
+Versions of tools used:
+
+- bloom version: `0.14.4`
+- catkin_pkg version: `1.1.1`
+- rosdep version: `0.27.0`
+- rosdistro version: `1.1.0`
+- vcstools version: `0.1.42`
+
+
 ## rclpy (lyrical) - 10.0.12-1
 
 The packages in the `rclpy` repository were released into the `lyrical` distro by running `/usr/bin/bloom-release --ros-distro lyrical --override-release-repository-push-url git@github.com:ros2-gbp/rclpy-release.git rclpy` on `Tue, 08 Dec 2026 01:39:46 -0000`
