@@ -20,6 +20,7 @@ import action_msgs.msg
 import rclpy.action
 from rclpy.action.client import ClientGoalHandle
 from rclpy.action.server import ServerGoalHandle
+import rclpy.clock
 import rclpy.clock_type
 import rclpy.duration
 import rclpy.event_handler
@@ -27,6 +28,7 @@ import rclpy.experimental
 import rclpy.node
 import rclpy.parameter
 import rclpy.qos
+from rclpy.subscription import MessageInfo
 import rclpy.time
 import rclpy.timer
 from rclpy.type_support import FeedbackMessage
@@ -65,18 +67,31 @@ def _get_pub_sub_qos(transient_local: bool) -> rclpy.qos.QoSProfile:
 class SubTestNode(rclpy.node.Node):
     """Node to test subscriptions and subscription-related events."""
 
-    def __init__(self, *, transient_local: bool = False, use_async_handler: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        transient_local: bool = False,
+        use_async_handler: bool = False,
+        use_message_info: bool = False,
+    ) -> None:
         super().__init__('test_sub_node')
         self._new_pub_future: typing.Optional[
             rclpy.Future[rclpy.event_handler.QoSSubscriptionMatchedInfo]
         ] = None
         self._received_future: typing.Optional[rclpy.Future[test_msgs.msg.BasicTypes]] = None
+        self.last_message_info: typing.Optional[MessageInfo] = None
+        if use_message_info:
+            handler: typing.Callable[..., typing.Any] = self._handle_sub_with_info
+        elif use_async_handler:
+            handler = self._async_handle_sub
+        else:
+            handler = self._handle_sub
         self._sub = self.create_subscription(
             test_msgs.msg.BasicTypes,
             # This node seems to get stale discovery data and then complain about QoS
             # changes if we reuse the same topic name.
             'test_topic' + ('_transient_local' if transient_local else ''),
-            self._async_handle_sub if use_async_handler else self._handle_sub,
+            handler,
             _get_pub_sub_qos(transient_local),
             event_callbacks=rclpy.event_handler.SubscriptionEventCallbacks(
                 matched=self._handle_matched_sub
@@ -105,6 +120,10 @@ class SubTestNode(rclpy.node.Node):
     async def _async_handle_sub(self, msg: test_msgs.msg.BasicTypes) -> None:
         # Don't bother to actually delay at all for this test
         return self._handle_sub(msg)
+
+    def _handle_sub_with_info(self, msg: test_msgs.msg.BasicTypes, info: MessageInfo) -> None:
+        self.last_message_info = info
+        self._handle_sub(msg)
 
     def _handle_matched_sub(self, info: rclpy.event_handler.QoSSubscriptionMatchedInfo) -> None:
         """Handle a new publisher being matched to our subscription."""
@@ -577,6 +596,22 @@ class TestEventsExecutor(unittest.TestCase):
         pub_node.publish(0.0)
         self._check_message_future(received_future, 0.0)
 
+    def test_sub_with_message_info(self) -> None:
+        sub_node = SubTestNode(use_message_info=True)
+        received_future = sub_node.expect_message()
+        self.executor.add_node(sub_node)
+        self._expect_future_not_done(received_future)
+
+        pub_node = PubTestNode()
+        self.executor.add_node(pub_node)
+        pub_node.publish(1.5)
+        self._check_message_future(received_future, 1.5)
+        info = sub_node.last_message_info
+        assert info is not None
+        self.assertIn('source_timestamp', info)
+        self.assertIn('received_timestamp', info)
+        self.assertNotEqual(0, info['source_timestamp'])
+
     def test_pub_sub_multi_message(self) -> None:
         # Creates a transient local publisher and queues multiple messages on it.  Then
         # creates a subscriber and makes sure all sent messages get delivered when it
@@ -713,6 +748,41 @@ class TestEventsExecutor(unittest.TestCase):
         clock_node.advance_time(10)
         self._spin_for(0.0)
         self.assertEqual(count, 1)
+
+    def test_rostime_timer_behind_clock_updates(self) -> None:
+        # Several ROS time updates can arrive while a timer that just became ready is still waiting
+        # in the queue, e.g. /clock messages while the executor is busy.  The timer must still only
+        # be dispatched once (https://github.com/ros2/rclpy/issues/1799).
+        node = rclpy.node.Node('test_timer_behind_clock')
+        self.executor.add_node(node)
+        clock = rclpy.clock.Clock(clock_type=rclpy.clock_type.ClockType.ROS_TIME)
+        clock._set_ros_time_is_active(True)
+        start = rclpy.time.Time(seconds=1, clock_type=rclpy.clock_type.ClockType.ROS_TIME)
+        clock.set_ros_time_override(start)
+
+        infos: list[rclpy.timer.TimerInfo] = []
+
+        def handler(info: rclpy.timer.TimerInfo) -> None:
+            infos.append(info)
+
+        node.create_timer(0.1, handler, clock=clock)
+        self._spin_for(0.0)
+        self.assertEqual(len(infos), 0)
+
+        # Step the clock past the timer's expiration 50 times without letting the executor run.
+        for millisec in range(100, 150):
+            clock.set_ros_time_override(
+                start + rclpy.duration.Duration(nanoseconds=millisec * 1000000))
+        self._spin_for(0.0)
+        self.assertEqual(len(infos), 1)
+        self.assertEqual(infos[0].expected_call_time.nanoseconds, 1100000000)
+
+        # The next period should tick exactly once more, right on time.
+        clock.set_ros_time_override(
+            start + rclpy.duration.Duration(nanoseconds=200 * 1000000))
+        self._spin_for(0.0)
+        self.assertEqual(len(infos), 2)
+        self.assertEqual(infos[1].expected_call_time, infos[1].actual_call_time)
 
     def test_action(self) -> None:
         clock_node = ClockPublisherNode()
