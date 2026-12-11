@@ -2,20 +2,13 @@ cmake_minimum_required(VERSION 3.20)
 
 project(rclpy)
 
-# Default to C++17
-if(NOT CMAKE_CXX_STANDARD)
-  set(CMAKE_CXX_STANDARD 17)
-  set(CMAKE_CXX_STANDARD_REQUIRED ON)
-endif()
-# Default to C11
-if(NOT CMAKE_C_STANDARD)
-  set(CMAKE_C_STANDARD 11)
-endif()
 if(CMAKE_COMPILER_IS_GNUCC OR CMAKE_C_COMPILER_ID MATCHES "Clang")
   add_compile_options(-Wall -Wextra)
 endif()
 
 find_package(ament_cmake REQUIRED)
+# Provides the ament_cmake_ros_core::ament_ros_cxx_standard target (C++20)
+find_package(ament_cmake_ros_core REQUIRED)
 find_package(ament_cmake_python REQUIRED)
 find_package(lifecycle_msgs REQUIRED)
 find_package(rcl REQUIRED)
@@ -130,6 +123,7 @@ target_include_directories(_rclpy_pybind11 PRIVATE
   src/rclpy/
 )
 target_link_libraries(_rclpy_pybind11 PRIVATE
+  ament_cmake_ros_core::ament_ros_cxx_standard
   lifecycle_msgs::lifecycle_msgs__rosidl_generator_c
   lifecycle_msgs::lifecycle_msgs__rosidl_typesupport_c
   rcl::rcl
@@ -151,9 +145,6 @@ endif()
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
-  # Give cppcheck hints about macro definitions coming from outside this package
-  get_target_property(ament_cmake_cppcheck_ADDITIONAL_INCLUDE_DIRS rcutils::rcutils INTERFACE_INCLUDE_DIRECTORIES)
-  list(APPEND AMENT_LINT_AUTO_EXCLUDE "ament_cmake_cppcheck")
 
   if(Python3_VERSION VERSION_LESS 3.12)
     file(GLOB AMENT_LINT_AUTO_FILE_EXCLUDE
@@ -162,11 +153,11 @@ if(BUILD_TESTING)
     )
   endif()
 
+  list(APPEND AMENT_LINT_AUTO_EXCLUDE ament_cmake_mypy)
   ament_lint_auto_find_test_dependencies()
 
-  find_package(ament_cmake_cppcheck REQUIRED)
-  ament_cppcheck()
-  set_tests_properties(cppcheck PROPERTIES TIMEOUT 420)
+  find_package(ament_cmake_mypy REQUIRED)
+  ament_mypy(AMENT_STRICT)
 
   find_package(ament_cmake_pytest REQUIRED)
   find_package(rosidl_generator_py REQUIRED)
@@ -184,7 +175,24 @@ if(BUILD_TESTING)
   ament_add_gtest(test_python_allocator
     test/test_python_allocator.cpp)
   target_include_directories(test_python_allocator PRIVATE src/rclpy)
-  target_link_libraries(test_python_allocator pybind11::embed)
+  target_link_libraries(test_python_allocator
+    ament_cmake_ros_core::ament_ros_cxx_standard
+    pybind11::embed)
+
+  ament_add_gtest(test_rcl_callback_manager
+    test/test_rcl_callback_manager.cpp
+    src/rclpy/events_executor/events_queue.cpp
+    src/rclpy/events_executor/rcl_support.cpp)
+  target_include_directories(test_rcl_callback_manager PRIVATE src/rclpy)
+  target_link_libraries(test_rcl_callback_manager
+    ament_cmake_ros_core::ament_ros_cxx_standard
+    pybind11::embed)
+  # These sources hold pybind11 objects, which pybind11 declares with hidden visibility.
+  # pybind11_add_module() builds them with -fvisibility=hidden; do the same here so the
+  # compiler does not warn about the enclosing types having greater visibility.
+  set_target_properties(test_rcl_callback_manager PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
 
   if(NOT _typesupport_impls STREQUAL "")
     # Run each test in its own pytest invocation to isolate any global state in rclpy

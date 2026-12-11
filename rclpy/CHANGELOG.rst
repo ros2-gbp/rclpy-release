@@ -2,36 +2,165 @@
 Changelog for package rclpy
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-10.0.12 (2026-12-07)
---------------------
+11.1.0 (2026-12-11)
+-------------------
+* Import the interface base classes from rosidl_generator_py (`#1808 <https://github.com/ros2/rclpy/issues/1808>`_)
+  The interface base classes moved from rosidl_pycommon, which is a code
+  generation helper, to rosidl_generator_py.  Import them from there, and
+  depend on rosidl_generator_py at runtime instead of rosidl_pycommon.
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* Only post one dispatch per ready timer in the EventsExecutor (`#1800 <https://github.com/ros2/rclpy/issues/1800>`_)
+  When ROS time is updated several times before a ready timer's dispatch
+  gets to run (for example a burst of /clock messages while the executor
+  is busy), UpdateTimers posted another DispatchTimer for that timer on
+  every update.  Each extra dispatch called rcl_timer_call_with_info on a
+  timer that was no longer due, firing the callback early and pushing the
+  next call time a full period further out each time.
+  Post a dispatch only when the timer is not already waiting in
+  ready_timers\_.  This matches the default executor, which fires a ready timer
+  once.
+  Fixes `#1799 <https://github.com/ros2/rclpy/issues/1799>`_
+* Fix ParameterEventHandler deadlock when a callback adds or removes callbacks (`#1806 <https://github.com/ros2/rclpy/issues/1806>`_)
+  ParameterEventHandler.Callbacks used a non-reentrant multiprocessing.Lock,
+  held while the user callbacks run. Adding or removing a parameter or
+  parameter event callback from inside a callback tried to take the same lock
+  and deadlocked the thread handling /parameter_events.
+  Use threading.RLock, like the std::recursive_mutex of rclcpp's
+  ParameterEventHandler (multiprocessing.Lock was also leaking semaphores).
+  event_callback now iterates over copies of the callback containers, so they
+  can change while the callbacks run: callbacks added during an event are
+  called from the next event on, and callbacks removed by an earlier callback
+  are not called.
+  Assisted-by: Claude Opus 5.5
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* Fix ActionServer skipping goals when processing a cancel request (`#1804 <https://github.com/ros2/rclpy/issues/1804>`_)
+  _execute_cancel_request removed goals from cancel_response.goals_canceling
+  while iterating over that same list. After a goal was removed (its cancel
+  was rejected, it was not tracked, or it could not transition), the next goal
+  was skipped: its cancel callback was never called and it stayed in the
+  response, so the client was told the goal was canceling while it kept
+  executing. Iterate over a copy of the list.
+  Assisted-by: Claude Opus 5.5
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* Fix the mypy stub for the signal handlers. (`#1797 <https://github.com/ros2/rclpy/issues/1797>`_)
+* Remove deprecated ROSClock (`#1788 <https://github.com/ros2/rclpy/issues/1788>`_)
+  `ROSClock` has been deprecated since
+  https://github.com/ros2/rclpy/pull/1627 (Lyrical) in favor of
+  `Clock(clock_type=ClockType.ROS_TIME)`.
+* Remove deprecated rclpy.action graph functions (`#1787 <https://github.com/ros2/rclpy/issues/1787>`_)
+  `rclpy.action.get_action_client_names_and_types_by_node()`,
+  `get_action_server_names_and_types_by_node()`, and
+  `get_action_names_and_types()` have been deprecated since
+  https://github.com/ros2/rclpy/pull/1574 (Lyrical) in favor of the
+  corresponding `Node` methods. Also remove the unused `_rclpy.Node`
+  methods with the same names, and update the action graph tests to use
+  the `Node` methods.
+* Remove deprecated init() call from Context.__enter_\_ (`#1786 <https://github.com/ros2/rclpy/issues/1786>`_)
+  Entering a `Context` that was not initialized has been deprecated since
+  https://github.com/ros2/rclpy/pull/1298 (Kilted): `__enter_\_()` warned
+  and called `init()` without arguments on the user's behalf. Raise a
+  `RuntimeError` instead, since `init()` must be called on a `Context`
+  before using it as a context manager. Also update the docstring
+  example, which relied on the deprecated behavior.
+* Fix stale comment in declare_parameter (`#1785 <https://github.com/ros2/rclpy/issues/1785>`_)
+  Declaring a parameter with only a name used to emit a deprecation
+  warning, but https://github.com/ros2/rclpy/pull/1456 made
+  `declare_parameters()` raise an error instead, so update the comment
+  accordingly.
+* Preserve pre-attached nodes in rclpy.spin() (`#1743 <https://github.com/ros2/rclpy/issues/1743>`_)
+  Track whether spin() added the node and only remove it on exit in that case. Match spin_once() and spin_until_future_complete(), and add three tests for node membership.
+  Assisted-by: OpenAI Codex
+* Fix EventsExecutor dispatch of subscription callbacks that take MessageInfo (`#1777 <https://github.com/ros2/rclpy/issues/1777>`_)
+  Subscription callbacks with the (msg, msg_info) signature crashed under
+  the EventsExecutor with "SystemError: null argument to internal routine",
+  because the (msg, info) tuple from take_message() was passed to the
+  callback as a single argument instead of being unpacked, as the other
+  executors do.
+  Unpack the tuple and add a regression test.
+* Don't hold the context lock while running shutdown callbacks (`#1778 <https://github.com/ros2/rclpy/issues/1778>`_)
+  Context.try_shutdown() and shutdown() held the context lock across the
+  whole cleanup, including the shutdown callbacks. One of those callbacks
+  shuts down the global executor, which since `#1666 <https://github.com/ros2/rclpy/issues/1666>`_ waits for the spinning
+  thread to exit. The spinning thread calls Context.ok(), which takes the
+  same lock, so it can never observe the shutdown and exit, and shutdown
+  deadlocks. It only happens when the spinning thread is inside ok() as
+  shutdown takes the lock.
+  Shut the rcl context down and destroy the nodes under the lock, and run
+  the shutdown callbacks and logging teardown after releasing it.
+* Finalize the type description service's rcl service (`#1760 <https://github.com/ros2/rclpy/issues/1760>`_)
+  rcl_node_type_description_service_init() leaves rcl_service_fini() to the
+  caller, but the service was held with the default deleter and never
+  finalized. It lingered in the ROS graph after destroy_node() and could keep
+  middleware threads alive until exit, crashing after the middleware library
+  was unloaded. Use the same deleter as other services.
+* Shut down contexts before waking executors on SIGINT/SIGTERM (`#1764 <https://github.com/ros2/rclpy/issues/1764>`_)
+  The deferred signal handler triggered the SIGINT guard conditions before
+  calling shutdown_contexts(). An executor woken by the guard condition could
+  check context.ok() before the shutdown happened, see it still true, and go
+  back into an infinite wait, so rclpy.spin() never returned. This is hit
+  reliably with rmw_zenoh_cpp for SingleThreadedExecutor and
+  MultiThreadedExecutor.
+  Shut the contexts down first, then trigger the guard conditions, matching the
+  order already used for invoke_callbacks() and in rclcpp. This also resolves
+  the TODO questioning this order, so remove it.
+  Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
+* Contributors: Ayman El Balaa, Chris Lalancette, Christophe Bedard, Deepansh Raj Goel, Ferran Pons Serra, Maurice Alexander Purnawan, Michael Carroll, Sudarshan Sridhar, tobdub
 
-* Preserve pre-attached nodes in ``rclpy.spin()`` (`#1743 <https://github.com/ros2/rclpy/issues/1743>`_) (`#1793 <https://github.com/ros2/rclpy/issues/1793>`_)
-* Fix race condition in ``MultiThreadedExecutor`` when future completes before checking in ``spin_until_future_complete`` (`#1662 <https://github.com/ros2/rclpy/issues/1662>`_) (`#1792 <https://github.com/ros2/rclpy/issues/1792>`_)
-* Fix ``EventsExecutor`` dispatch of subscription callbacks that take ``MessageInfo`` (`#1777 <https://github.com/ros2/rclpy/issues/1777>`_) (`#1782 <https://github.com/ros2/rclpy/issues/1782>`_)
-* Shut down contexts before waking executors on ``SIGINT``/``SIGTERM`` (`#1764 <https://github.com/ros2/rclpy/issues/1764>`_) (`#1765 <https://github.com/ros2/rclpy/issues/1765>`_)
-* Notify ``AsyncNode`` on new events via socket (`#1723 <https://github.com/ros2/rclpy/issues/1723>`_) (`#1754 <https://github.com/ros2/rclpy/issues/1754>`_)
-* Fix ``Context._cleanup()`` skipping every other tracked node on shutdown (`#1752 <https://github.com/ros2/rclpy/issues/1752>`_) (`#1755 <https://github.com/ros2/rclpy/issues/1755>`_)
-* Contributors: Alejandro Hernandez Cordero, Ayman El Balaa, Chris Lalancette, Cristobal Arroyo, Deepansh Raj Goel, Maurice Alexander Purnawan, Nadav Elkabets, Tomoya Fujita
+11.0.4 (2026-11-03)
+-------------------
+* Remove custom ament_cppcheck usage. (`#1757 <https://github.com/ros2/rclpy/issues/1757>`_)
+* Fix Context._cleanup skipping every other tracked node on shutdown. (`#1752 <https://github.com/ros2/rclpy/issues/1752>`_)
+* Notify AsyncNode on new events via socket (`#1723 <https://github.com/ros2/rclpy/issues/1723>`_)
+* Add a test dependency on python3-types-pyyaml. (`#1748 <https://github.com/ros2/rclpy/issues/1748>`_)
+* Fix rclpy build warnings. (`#1747 <https://github.com/ros2/rclpy/issues/1747>`_)
+* Fix ScopedWith destructor segfault: move callback ownership to CbEntry (`#1745 <https://github.com/ros2/rclpy/issues/1745>`_)
+* Fix the flaky immediate shutdown. (`#1666 <https://github.com/ros2/rclpy/issues/1666>`_)
+* Timer Class takes nanoseconds, not seconds. (`#1741 <https://github.com/ros2/rclpy/issues/1741>`_)
+* Allow overriding the entity class in every Node.create\_* method (`#1739 <https://github.com/ros2/rclpy/issues/1739>`_)
+* Tolerate a finalized sigint guard condition in Executor.__del_\_ (`#1734 <https://github.com/ros2/rclpy/issues/1734>`_)
+* Use the SPDX identifier Apache-2.0 in package.xml license tags (`#1727 <https://github.com/ros2/rclpy/issues/1727>`_)
+* Fix EventsExecutor segfault when a task raises an exception (`#1718 <https://github.com/ros2/rclpy/issues/1718>`_)
+* Contributors: Chris Lalancette, Michael Carroll, Nadav Elkabets, Pavel Guzenfeld, Puja Chaudhury, Tomoya Fujita, n8hui
 
-10.0.11 (2026-09-01)
---------------------
-* Fix future-wait callback accumulation on every spin path (`#1702 <https://github.com/ros2/rclpy/issues/1702>`_) (`#1716 <https://github.com/ros2/rclpy/issues/1716>`_)
-* fix: node lingering after destroy (backport lyrical `#1711 <https://github.com/ros2/rclpy/issues/1711>`_) (`#1714 <https://github.com/ros2/rclpy/issues/1714>`_)
-* Use perf_counter() rather than monotonic() for consistency. (`#1712 <https://github.com/ros2/rclpy/issues/1712>`_) (`#1715 <https://github.com/ros2/rclpy/issues/1715>`_)
-* Fix rclpy async executor sleep. (`#1661 <https://github.com/ros2/rclpy/issues/1661>`_) (`#1676 <https://github.com/ros2/rclpy/issues/1676>`_)
-* Handle exceptions in lifecycle transition callbacks (`#1696 <https://github.com/ros2/rclpy/issues/1696>`_) (`#1698 <https://github.com/ros2/rclpy/issues/1698>`_)
-* Fix incorrect parameter names in docstrings (`#1685 <https://github.com/ros2/rclpy/issues/1685>`_) (`#1691 <https://github.com/ros2/rclpy/issues/1691>`_)
-* Fix incorrect parameter names in docstrings (`#1683 <https://github.com/ros2/rclpy/issues/1683>`_) (`#1686 <https://github.com/ros2/rclpy/issues/1686>`_)
-* Contributors: mergify[bot]
+11.0.3 (2026-09-01)
+-------------------
+* Add ament_mypy (`#1680 <https://github.com/ros2/rclpy/issues/1680>`_)
+* Fix future-wait callback accumulation on every spin path (`#1702 <https://github.com/ros2/rclpy/issues/1702>`_)
+* Use perf_counter() rather than monotonic() for consistency. (`#1712 <https://github.com/ros2/rclpy/issues/1712>`_)
+* fix: node lingering after destroy (`#1711 <https://github.com/ros2/rclpy/issues/1711>`_)
+* address unsafe list mutation during iteration and bypasses exception … (`#1669 <https://github.com/ros2/rclpy/issues/1669>`_)
+* introduce ActionEndpointInfo to support "ros2 action info (-v)". (`#1697 <https://github.com/ros2/rclpy/issues/1697>`_)
+* Include what you use (`#1706 <https://github.com/ros2/rclpy/issues/1706>`_)
+* Handle exceptions in lifecycle transition callbacks (`#1696 <https://github.com/ros2/rclpy/issues/1696>`_)
+* Fix incorrect parameter names in docstrings (`#1685 <https://github.com/ros2/rclpy/issues/1685>`_)
+* use C++ 20 in default. (`#1690 <https://github.com/ros2/rclpy/issues/1690>`_)
+* Fix Exception subclass initialization in InvalidQoSProfileException (`#1684 <https://github.com/ros2/rclpy/issues/1684>`_)
+* Fix incorrect parameter names in docstrings (`#1683 <https://github.com/ros2/rclpy/issues/1683>`_)
+* Contributors: Alejandro Hernández Cordero, Emerson Knapp, Michael Carlstrom, Sai Kishor Kothakota, Tomoya Fujita, eeshsaxena, hugogo1998, longway
 
-10.0.10 (2026-04-30)
---------------------
+11.0.2 (2026-07-02)
+-------------------
+* Fix async type bugs (`#1679 <https://github.com/ros2/rclpy/issues/1679>`_)
+* Added tolerance based on clock resolution to prevent test failure on windows (`#1660 <https://github.com/ros2/rclpy/issues/1660>`_)
+* Contributors: Michael Carlstrom, Nadav Elkabets
+
+11.0.1 (2026-05-22)
+-------------------
+* add publisher/subscription_event_type_is_supported(). (`#1647 <https://github.com/ros2/rclpy/issues/1647>`_)
+* Fix a race in the executors. (`#1662 <https://github.com/ros2/rclpy/issues/1662>`_)
+* Fix rclpy async executor sleep. (`#1661 <https://github.com/ros2/rclpy/issues/1661>`_)
+* Contributors: Chris Lalancette, Tomoya Fujita
+
+11.0.0 (2026-05-07)
+-------------------
+* Removed dead code (`#1657 <https://github.com/ros2/rclpy/issues/1657>`_)
+* Refactor warn_fini_failure (`#1658 <https://github.com/ros2/rclpy/issues/1658>`_)
 * Feature: async node (`#1620 <https://github.com/ros2/rclpy/issues/1620>`_)
 * Refactor: moved TypeDescriptionService, LoggingService, ParameterService to BaseNode (`#1645 <https://github.com/ros2/rclpy/issues/1645>`_)
 * Refactor: base node (`#1637 <https://github.com/ros2/rclpy/issues/1637>`_)
 * Bugfix: executor doesn't propagate exception from task that awaited a future (`#1643 <https://github.com/ros2/rclpy/issues/1643>`_)
 * Fix: disable flaky executor test (`#1648 <https://github.com/ros2/rclpy/issues/1648>`_) (`#1649 <https://github.com/ros2/rclpy/issues/1649>`_)
-* Contributors: Nadav Elkabets
+* Contributors: Alejandro Hernández Cordero, Nadav Elkabets
 
 10.0.9 (2026-04-14)
 -------------------

@@ -132,6 +132,26 @@ public:
   size_t
   get_count_services(const char * service_name);
 
+  /// Returns the count of all the action clients known for that action in the entire ROS graph
+  /**
+   * Raises RCLError if an error occurs in rcl
+   *
+   * \param[in] action_name Name of the action to count the number of action clients
+   * \return the count of all the action clients known for that action in the entire ROS graph
+   */
+  size_t
+  get_count_action_clients(const char * action_name);
+
+  /// Returns the count of all the action servers known for that action in the entire ROS graph
+  /**
+   * Raises RCLError if an error occurs in rcl
+   *
+   * \param[in] action_name Name of the action to count the number of action servers
+   * \return the count of all the action servers known for that action in the entire ROS graph
+   */
+  size_t
+  get_count_action_servers(const char * action_name);
+
   /// Get the list of nodes discovered by the provided node
   /**
    * Raises RCLError if the names are unavailable.
@@ -163,33 +183,6 @@ public:
    */
   py::dict
   get_parameters(py::object pyparameter_cls);
-
-  /// Get action client names and types by node.
-  /**
-   * \param[in] remote_node_name the node name of the actions to return
-   * \param[in] remote_node_namespace the node namespace of the actions to return
-   * \return list of action client names and their types
-   */
-  py::list
-  get_action_client_names_and_types_by_node(
-    const char * remote_node_name, const char * remote_node_namespace);
-
-  /// Get action server names and types by node.
-  /**
-   * \param[in] remote_node_name the node name of the actions to return
-   * \param[in] remote_node_namespace the node namespace of the actions to return
-   * \return list of action server names and their types
-   */
-  py::list
-  get_action_server_names_and_types_by_node(
-    const char * remote_node_name, const char * remote_node_namespace);
-
-  /// Get action names and types.
-  /**
-   * \return list of action names and types
-   */
-  py::list
-  get_action_names_and_types();
 
   /// Get rcl_node_t pointer
   rcl_node_t *
