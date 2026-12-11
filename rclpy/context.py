@@ -23,7 +23,6 @@ from typing import Optional
 from typing import Type
 from typing import TYPE_CHECKING
 from typing import Union
-import warnings
 import weakref
 
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
@@ -44,7 +43,9 @@ class Context(ContextManager['Context']):
 
     :Example:
         >>> from rclpy.context import Context
-        >>> with Context() as context:
+        >>> context = Context()
+        >>> context.init()
+        >>> with context:
         >>>     context.ok()
         True
 
@@ -159,6 +160,10 @@ class Context(ContextManager['Context']):
 
         if self.__context:
             self.__context.shutdown()
+
+    def _after_cleanup(self) -> None:
+        # Must run without holding self._lock: the shutdown callbacks (e.g. shutting down the
+        # global executor) wait for spinning threads, and spinning calls ok(), which takes it.
         self._call_on_shutdown_callbacks()
         self._logging_fini()
 
@@ -166,16 +171,21 @@ class Context(ContextManager['Context']):
         """Shutdown this context."""
         if self.__context is None:
             raise RuntimeError('Context must be initialized before it can be shutdown')
-        with self.__context, self._lock:
-            self._cleanup()
+        with self.__context:
+            with self._lock:
+                self._cleanup()
+            self._after_cleanup()
 
     def try_shutdown(self) -> None:
         """Shutdown this context, if not already shutdown."""
         if self.__context is None:
             return
-        with self.__context, self._lock:
-            if self.__context.ok():
+        with self.__context:
+            with self._lock:
+                if not self.__context.ok():
+                    return
                 self._cleanup()
+            self._after_cleanup()
 
     def _remove_callback(self, weak_method: 'weakref.WeakMethod[MethodType]') -> None:
         self._callbacks.remove(weak_method)
@@ -225,11 +235,8 @@ class Context(ContextManager['Context']):
 
     def __enter__(self) -> 'Context':
         if self.__context is None:
-            # init() hasn't been called yet; for backwards compatibility, initialize and warn
-            warnings.warn('init() must be called on a Context before using it in a Python context '
-                          'manager. Calling init() with no arguments, this usage is deprecated')
-            self.init()
-
+            raise RuntimeError(
+                'init() must be called on a Context before using it in a Python context manager')
         return self
 
     def __exit__(
